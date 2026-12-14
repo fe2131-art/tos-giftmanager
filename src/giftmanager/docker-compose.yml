@@ -1,0 +1,95 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # GiftManager v2.10.1 is a gift-idea manager for families and
+    # friends (gift ideas with links and prices, bought marks,
+    # Secret Santa pools, admin dashboard). Open
+    # http://<NAS>:19202 after install and create the first
+    # account on the admin setup page; that account becomes the
+    # administrator. There are no default credentials.
+    # Packaged unmodified from the official icbest/giftmanager
+    # Docker Hub image, version-pinned v2.10.1 for amd64 and
+    # arm64 (verified from the Docker Hub API), not latest.
+    # Licence: MIT (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt). This package is not affiliated with
+    # or endorsed by the GiftManager project (icbestCA); the name
+    # is used only to identify the unmodified software.
+    # One container; no external database, no accounts service.
+    # Ideas, users and settings are JSON files in the app data
+    # folder below. Email notifications are off by default (no
+    # Mailjet/SMTP credentials are configured in this package).
+    # Gift-link preview images are off by default (IMGENABLED
+    # is set to false below). OIDC login is not configured in
+    # this package.
+    image: icbest/giftmanager:v2.10.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Web UI only: <NAS>:19202 (5000 inside the container, the
+    # only published port). Plain HTTP: keep port 19202 on a
+    # trusted LAN only and never expose it directly to the
+    # internet.
+    ports:
+      - "19202:5000"
+    # App data folder: ideas.json, users.json, settings.json and
+    # avatars/ live here, plus .secrets/ with the generated Flask
+    # secret key below. Back up this folder to keep accounts,
+    # gift ideas and the secret key.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+    # Configuration by environment only; no credential is set
+    # here. IMGENABLED=false keeps gift-link preview fetching
+    # off (upstream default): with it off the server fetches no
+    # page content from gift links. no_proxy keeps the
+    # healthcheck probe on loopback.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - IMGENABLED=false
+      - no_proxy=127.0.0.1,localhost
+    # The image ships no USER (Dockerfile: python:3.11-alpine,
+    # CMD gunicorn on 0.0.0.0:5000, runs as root by default).
+    # This package runs it as 1000:1000 instead: the server only
+    # needs to listen on port 5000, read its own files, and write
+    # the data folder, all of which work as uid 1000, so no root
+    # phase exists at any point and no root exemption is needed.
+    user: "1000:1000"
+    # The stock CMD starts gunicorn directly. This package wraps
+    # it only to provide the Flask SECRET_KEY: upstream defaults
+    # to the fixed string "changethis-set-SECRET_KEY-env-var"
+    # when the variable is unset, so on first start a random
+    # 32-byte hex key is generated with the image's own Python
+    # (secrets module), saved mode 600 in the data folder as
+    # .secrets/secret-key.txt, reused on later starts, never
+    # logged, then the stock gunicorn command is exec'd
+    # unchanged (workers 1, threads and bind from the image's
+    # own GUNICORN_THREADS / GUNICORN_BIND defaults).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /app/data/.secrets
+        if [ ! -s /app/data/.secrets/secret-key.txt ]; then
+          python -c "import secrets; print(secrets.token_hex(32))" > /app/data/.secrets/secret-key.txt
+          chmod 600 /app/data/.secrets/secret-key.txt
+        fi
+        export SECRET_KEY="$(cat /app/data/.secrets/secret-key.txt)"
+        exec gunicorn app:app --workers 1 --threads "${GUNICORN_THREADS}" --bind "${GUNICORN_BIND}"
+    # The image ships no health endpoint, so the front page is
+    # probed: it answers 200 (after the redirect to the admin
+    # setup page on a fresh install, or to the login page once
+    # accounts exist) once gunicorn and Flask are up. Probed
+    # with the image's own Python (urllib, proxy bypassed so the
+    # probe always goes directly to loopback). The server starts
+    # in a few seconds, so start_period is short.
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:5000/', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19202
+    protocol: http
